@@ -1,0 +1,28 @@
+services:
+  - type: worker
+    name: psychology-bot
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TZ
+        value: Asia/Tashkent
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: BLOCK_DURATION_MS
+        value: "3600000"
+      - key: DAILY_TIME_DEFAULT
+        value: "09:00"
+      - key: STICKER_PACK
+        value: AnimatedEmojies
+      - key: SEND_STICKERS
+        value: "true"

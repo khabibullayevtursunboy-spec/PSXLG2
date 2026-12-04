@@ -905,7 +905,20 @@ async function main() {
     console.error('XATO: GROQ_API_KEY .env faylida yoki muhitda ko\'rsatilmagan.');
     process.exit(1);
   }
+  if (process.env.ADMIN_ID && (!Number.isSafeInteger(ADMIN_ID) || ADMIN_ID <= 0)) {
+    console.error('XATO: ADMIN_ID musbat butun son bo\'lishi kerak.');
+    process.exit(1);
+  }
+  if (!Number.isFinite(BLOCK_DURATION_MS) || BLOCK_DURATION_MS <= 0) {
+    console.error('XATO: BLOCK_DURATION_MS musbat son bo\'lishi kerak.');
+    process.exit(1);
+  }
+  if (!isValidTime(DAILY_TIME_DEFAULT)) {
+    console.error('XATO: DAILY_TIME_DEFAULT HH:MM formatida bo\'lishi kerak (masalan, 09:00).');
+    process.exit(1);
+  }
 
+  await telegramRequest('deleteWebhook', { drop_pending_updates: false });
   const me = await telegramRequest('getMe', {});
   console.log('Bot ishga tushdi: @' + me.username);
   console.log('Versiya:', BOT_VERSION, '|', UPDATE_NAME);
