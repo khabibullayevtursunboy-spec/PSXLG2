@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const fs = require('fs');
 const path = require('path');
@@ -36,7 +36,7 @@ const ADMIN_IDS = new Set(
       .filter((n) => Number.isFinite(n))
   )
 );
-const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 const BLOCK_DURATION_MS = Number(process.env.BLOCK_DURATION_MS || 60 * 60 * 1000);
 const OFF_TOPIC_LIMIT = Number(process.env.OFF_TOPIC_LIMIT || 2);
 const BOT_VERSION = 'KHT 1.1';
@@ -44,6 +44,7 @@ const UPDATE_NAME = 'UPDATE 1.1';
 const BOT_NAME = process.env.BOT_NAME || 'Psixologiya bot';
 const MAX_MESSAGE_LENGTH = 4000;
 const DAILY_TIME_DEFAULT = process.env.DAILY_TIME_DEFAULT || '09:00';
+const PORT = Number(process.env.PORT || 10000);
 const SCHEDULER_INTERVAL_MS = 30000;
 
 const TELEGRAM_API = 'https://api.telegram.org/bot' + TELEGRAM_BOT_TOKEN;
@@ -51,7 +52,7 @@ const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const STICKER_PACK = process.env.STICKER_PACK || 'AnimatedEmojies';
 const SEND_STICKERS = (process.env.SEND_STICKERS || 'true').toLowerCase() !== 'false';
 
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PROFILES_FILE = path.join(DATA_DIR, 'profiles.json');
 const SUBS_FILE = path.join(DATA_DIR, 'subs.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
@@ -344,10 +345,10 @@ async function loadStickers() {
     stickers = {
       pack: STICKER_PACK,
       all: list,
-      welcome: pickSticker(list, ['👋', '🤗', '😊', '😇'], first),
-      answer: pickSticker(list, ['🤍', '😌', '👍', '🌷', '🙏', '😊'], first),
-      daily: pickSticker(list, ['🌸', '🌷', '✨', '🙏', '🤍'], first),
-      crisis: pickSticker(list, ['🫂', '🫶', '🤝', '🙏', '💙'], first),
+      welcome: pickSticker(list, ['👋', '🙂', '😊', '🤗'], first),
+      answer: pickSticker(list, ['🧠', '💡', '👍', '🤔', '✨', '😊'], first),
+      daily: pickSticker(list, ['🌅', '☀️', '🌞', '✨', '🧠'], first),
+      crisis: pickSticker(list, ['🤍', '🙏', '💙', '🫂', '❤️'], first),
     };
     console.log('Stikerlar yuklandi:', list.length, '(' + STICKER_PACK + ')');
   } catch (err) {
@@ -889,11 +890,12 @@ async function runDailyScheduler() {
 }
 
 async function getUpdates(offset) {
-  return telegramRequest('getUpdates', {
+  const result = await telegramRequest('getUpdates', {
     offset,
     timeout: 25,
     allowed_updates: ['message', 'callback_query'],
   });
+  return Array.isArray(result) ? result : [];
 }
 
 async function main() {
@@ -918,7 +920,11 @@ async function main() {
     process.exit(1);
   }
 
-  await telegramRequest('deleteWebhook', { drop_pending_updates: false });
+  try {
+    await telegramRequest('deleteWebhook', { drop_pending_updates: false });
+  } catch (err) {
+    console.error('deleteWebhook xatosi (davom etiladi):', err.message);
+  }
   const me = await telegramRequest('getMe', {});
   console.log('Bot ishga tushdi: @' + me.username);
   console.log('Versiya:', BOT_VERSION, '|', UPDATE_NAME);
@@ -979,24 +985,49 @@ async function main() {
 }
 
 let shuttingDown = false;
+let httpServer = null;
 
-function shutdown(signal) {
+function shutdown(signal, code) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log('To\'xtatilmoqda (' + signal + ')...');
-  process.exit(0);
+  if (httpServer) {
+    try { httpServer.close(); } catch (_) {}
+  }
+  process.exit(typeof code === 'number' ? code : 0);
 }
 
-process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
+function startHealthServer() {
+  const http = require('http');
+  httpServer = http.createServer((req, res) => {
+    if (req.url === '/' || req.url === '/health' || req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'psychology-bot' }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+  });
+  httpServer.on('error', (err) => {
+    console.error('Health server error:', err.message);
+  });
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log('Health server: http://0.0.0.0:' + PORT);
+  });
+}
+
+process.on('SIGINT', () => shutdown('SIGINT', 0));
+process.on('SIGTERM', () => shutdown('SIGTERM', 0));
 process.on('unhandledRejection', (err) => {
   console.error('unhandledRejection:', err && err.message ? err.message : err);
 });
 process.on('uncaughtException', (err) => {
   console.error('uncaughtException:', err && err.message ? err.message : err);
+  shutdown('uncaughtException', 1);
 });
 
 if (require.main === module) {
+  startHealthServer();
   main().catch((err) => {
     console.error('Fatal:', err.message);
     process.exit(1);
