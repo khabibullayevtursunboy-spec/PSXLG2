@@ -1,2 +1,0 @@
-﻿# This is a Node.js project (no Python dependencies).
-# Install with: npm install
