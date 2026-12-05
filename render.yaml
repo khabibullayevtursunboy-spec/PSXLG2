@@ -20,7 +20,7 @@ services:
       - key: ADMIN_ID
         sync: false
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: BLOCK_DURATION_MS
         value: "3600000"
       - key: DAILY_TIME_DEFAULT

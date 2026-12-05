@@ -36,7 +36,7 @@ const ADMIN_IDS = new Set(
       .filter((n) => Number.isFinite(n))
   )
 );
-const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const BLOCK_DURATION_MS = Number(process.env.BLOCK_DURATION_MS || 60 * 60 * 1000);
 const OFF_TOPIC_LIMIT = Number(process.env.OFF_TOPIC_LIMIT || 2);
 const BOT_VERSION = 'KHT 1.1';
