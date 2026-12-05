@@ -45,6 +45,10 @@ const BOT_NAME = process.env.BOT_NAME || 'Psixologiya bot';
 const MAX_MESSAGE_LENGTH = 4000;
 const DAILY_TIME_DEFAULT = process.env.DAILY_TIME_DEFAULT || '09:00';
 const PORT = Number(process.env.PORT || 10000);
+const WEBHOOK_PATH = process.env.WEBHOOK_PATH || '/telegram/webhook';
+const PUBLIC_BASE_URL = (process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+const BOT_MODE = (process.env.BOT_MODE || (PUBLIC_BASE_URL ? 'webhook' : 'polling')).toLowerCase();
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 const SCHEDULER_INTERVAL_MS = 30000;
 
 const TELEGRAM_API = 'https://api.telegram.org/bot' + TELEGRAM_BOT_TOKEN;
@@ -898,6 +902,120 @@ async function getUpdates(offset) {
   return Array.isArray(result) ? result : [];
 }
 
+async function handleUpdate(update) {
+  if (!update || typeof update !== 'object') return;
+  if (update.message) {
+    try {
+      await handleMessage(update.message);
+    } catch (err) {
+      console.error('handleMessage error:', err.message);
+    }
+  }
+  if (update.callback_query) {
+    try {
+      await handleCallbackQuery(update.callback_query);
+    } catch (err) {
+      console.error('handleCallbackQuery error:', err.message);
+    }
+  }
+}
+
+async function runPolling() {
+  let offset = 0;
+  for (;;) {
+    if (shuttingDown) break;
+    try {
+      const updates = await getUpdates(offset);
+      for (const update of updates) {
+        offset = update.update_id + 1;
+        await handleUpdate(update);
+      }
+    } catch (err) {
+      console.error('polling error:', err.message);
+      await sleep(2000);
+    }
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 1024 * 1024) {
+        reject(new Error('body too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+async function startWebhookServer() {
+  const http = require('http');
+  httpServer = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && (req.url === '/' || req.url === '/health' || req.url === '/healthz')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'psychology-bot', mode: BOT_MODE }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === WEBHOOK_PATH) {
+      if (WEBHOOK_SECRET) {
+        const got = req.headers['x-telegram-bot-api-secret-token'];
+        if (got !== WEBHOOK_SECRET) {
+          res.writeHead(401, { 'Content-Type': 'text/plain' });
+          res.end('unauthorized');
+          return;
+        }
+      }
+      try {
+        const raw = await readBody(req);
+        const update = raw ? JSON.parse(raw) : {};
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+        void handleUpdate(update);
+      } catch (err) {
+        console.error('webhook parse/handle error:', err.message);
+        if (!res.headersSent) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        }
+      }
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+  });
+  httpServer.on('error', (err) => {
+    console.error('HTTP server error:', err.message);
+  });
+  await new Promise((resolve) => {
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log('HTTP server: http://0.0.0.0:' + PORT + ' (mode=' + BOT_MODE + ')');
+      resolve();
+    });
+  });
+
+  if (BOT_MODE === 'webhook') {
+    if (!PUBLIC_BASE_URL) {
+      throw new Error('Webhook rejimi uchun WEBHOOK_URL yoki RENDER_EXTERNAL_URL kerak.');
+    }
+    const webhookUrl = PUBLIC_BASE_URL + WEBHOOK_PATH;
+    const payload = { url: webhookUrl, allowed_updates: ['message', 'callback_query'] };
+    if (WEBHOOK_SECRET) payload.secret_token = WEBHOOK_SECRET;
+    await telegramRequest('setWebhook', payload);
+    console.log("Webhook o'rnatildi:", webhookUrl);
+  } else {
+    try {
+      await telegramRequest('deleteWebhook', { drop_pending_updates: false });
+    } catch (err) {
+      console.error('deleteWebhook xatosi (davom etiladi):', err.message);
+    }
+  }
+}
 async function main() {
   if (!TELEGRAM_BOT_TOKEN) {
     console.error('XATO: TELEGRAM_BOT_TOKEN .env faylida yoki muhitda ko\'rsatilmagan.');
@@ -920,15 +1038,13 @@ async function main() {
     process.exit(1);
   }
 
-  try {
-    await telegramRequest('deleteWebhook', { drop_pending_updates: false });
-  } catch (err) {
-    console.error('deleteWebhook xatosi (davom etiladi):', err.message);
-  }
+  await startWebhookServer();
+
   const me = await telegramRequest('getMe', {});
   console.log('Bot ishga tushdi: @' + me.username);
   console.log('Versiya:', BOT_VERSION, '|', UPDATE_NAME);
   console.log('Model:', GROQ_MODEL);
+  console.log('Rejim:', BOT_MODE);
   console.log(ADMIN_IDS.size ? 'Admin ulangan (' + ADMIN_IDS.size + ').' : 'ADMIN_ID/ADMIN_IDS sozlanmagan (adminsiz rejim).');
   console.log('Kunlik maslahat jadvali yoqildi (standart vaqt ' + DAILY_TIME_DEFAULT + ').');
   await loadStickers();
@@ -955,35 +1071,10 @@ async function main() {
     runDailyScheduler().catch((err) => console.error('scheduler error:', err.message));
   }, SCHEDULER_INTERVAL_MS);
 
-  let offset = 0;
-  for (;;) {
-    if (shuttingDown) break;
-    try {
-      const updates = await getUpdates(offset);
-      for (const update of updates) {
-        offset = update.update_id + 1;
-        if (update.message) {
-          try {
-            await handleMessage(update.message);
-          } catch (err) {
-            console.error('handleMessage error:', err.message);
-          }
-        }
-        if (update.callback_query) {
-          try {
-            await handleCallbackQuery(update.callback_query);
-          } catch (err) {
-            console.error('handleCallbackQuery error:', err.message);
-          }
-        }
-      }
-    } catch (err) {
-      console.error('polling error:', err.message);
-      await sleep(2000);
-    }
+  if (BOT_MODE !== 'webhook') {
+    await runPolling();
   }
 }
-
 let shuttingDown = false;
 let httpServer = null;
 
@@ -997,25 +1088,6 @@ function shutdown(signal, code) {
   process.exit(typeof code === 'number' ? code : 0);
 }
 
-function startHealthServer() {
-  const http = require('http');
-  httpServer = http.createServer((req, res) => {
-    if (req.url === '/' || req.url === '/health' || req.url === '/healthz') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, service: 'psychology-bot' }));
-      return;
-    }
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('Not found');
-  });
-  httpServer.on('error', (err) => {
-    console.error('Health server error:', err.message);
-  });
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log('Health server: http://0.0.0.0:' + PORT);
-  });
-}
-
 process.on('SIGINT', () => shutdown('SIGINT', 0));
 process.on('SIGTERM', () => shutdown('SIGTERM', 0));
 process.on('unhandledRejection', (err) => {
@@ -1027,7 +1099,6 @@ process.on('uncaughtException', (err) => {
 });
 
 if (require.main === module) {
-  startHealthServer();
   main().catch((err) => {
     console.error('Fatal:', err.message);
     process.exit(1);
